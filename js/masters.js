@@ -50,6 +50,7 @@ function crudPage(cfg) {
         body.innerHTML = rows.map(it => `<tr>
           ${cfg.columns.map(c => `<td class="${c.align || ''}">${c.render(it)}</td>`).join('')}
           <td><div class="row-actions">
+            ${cfg.accountFor ? `<button class="btn btn-ghost btn-sm" data-acct="${it.id}">Portal login</button>` : ''}
             <button class="btn btn-ghost btn-sm" data-edit="${it.id}">Edit</button>
             <button class="btn btn-danger btn-sm" data-del="${it.id}">Delete</button>
           </div></td></tr>`).join('')
@@ -99,6 +100,12 @@ function crudPage(cfg) {
       root.querySelector('#mBody').addEventListener('click', async e => {
         const ed = e.target.closest('[data-edit]');
         const dl = e.target.closest('[data-del]');
+        const acct = e.target.closest('[data-acct]');
+        if (acct) {
+          const item = db[coll].find(x => x.id === acct.dataset.acct);
+          if (item) PartyAccount.open(cfg.accountFor, item);
+          return;
+        }
         if (ed) {
           const item = db[coll].find(x => x.id === ed.dataset.edit);
           if (item) openForm(item);
@@ -120,7 +127,7 @@ function crudPage(cfg) {
 
 /* ---------------- customers ---------------- */
 crudPage({
-  id: 'customers', coll: 'customers', title: 'Customers', singular: 'Customer', idPrefix: 'CUS',
+  id: 'customers', coll: 'customers', title: 'Customers', singular: 'Customer', idPrefix: 'CUS', accountFor: 'Customer',
   subtitle: 'Everyone you sell to. Used across quotations, orders, invoices and receivables.',
   searchPlaceholder: 'Search code, name, GSTIN, city, phone…', empty: 'Add your first customer to start quoting and invoicing.',
   idFor: o => (o.code || uid('CUS')),
@@ -131,7 +138,8 @@ crudPage({
     { label: 'Contact', render: c => `${esc(c.phone || '—')}<div class="cell-sub">${esc(c.email || '')}</div>` },
     { label: 'Territory', render: c => esc(c.territory || '—') },
     { label: 'Sales person', render: c => esc(employeeNameOfSalesPerson(c.salesPersonId) || '—') },
-    { label: 'Receivable', align: 'num', render: c => money(openDocs('receipt', c.id).filter(d => d.balance > 0.005).reduce((a, d) => a + d.balance, 0)) }
+    { label: 'Receivable', align: 'num', render: c => money(openDocs('receipt', c.id).filter(d => d.balance > 0.005).reduce((a, d) => a + d.balance, 0)) },
+    { label: 'Portal', render: c => { const a = accountOf(c.id); return a ? (a.status === 'Active' ? '<span class="badge ok">Active</span>' : '<span class="badge bad">Paused</span>') : '<span class="muted">Not set up</span>'; } }
   ],
   exportColumns: [{ label: 'Code' }, { label: 'Name' }, { label: 'GSTIN' }, { label: 'Phone' }, { label: 'Email' }, { label: 'City' }, { label: 'State' }, { label: 'Address' }],
   exportRow: c => [c.code, c.name, c.gstin, c.phone, c.email, c.city, c.state, c.address],
@@ -173,7 +181,7 @@ function employeeNameOfSalesPerson(id) {
 
 /* ---------------- suppliers ---------------- */
 crudPage({
-  id: 'suppliers', coll: 'suppliers', title: 'Suppliers', singular: 'Supplier', idPrefix: 'SUP',
+  id: 'suppliers', coll: 'suppliers', title: 'Suppliers', singular: 'Supplier', idPrefix: 'SUP', accountFor: 'Supplier',
   subtitle: 'Vendors you purchase from. Used in purchase orders, bills and payables.',
   searchPlaceholder: 'Search code, name, GSTIN, city…', empty: 'Add a supplier to start raising purchase orders.',
   idFor: o => (o.code || uid('SUP')),
@@ -182,7 +190,8 @@ crudPage({
     { label: 'GSTIN', render: s => esc(s.gstin || '—') },
     { label: 'City / State', render: s => `${esc(s.city || '—')}<div class="cell-sub">${esc(s.state || '')}</div>` },
     { label: 'Contact', render: s => `${esc(s.phone || '—')}<div class="cell-sub">${esc(s.email || '')}</div>` },
-    { label: 'Payable', align: 'num', render: s => money(openDocs('payment', s.id).filter(d => d.balance > 0.005).reduce((a, d) => a + d.balance, 0)) }
+    { label: 'Payable', align: 'num', render: s => money(openDocs('payment', s.id).filter(d => d.balance > 0.005).reduce((a, d) => a + d.balance, 0)) },
+    { label: 'Portal', render: s => { const a = accountOf(s.id); return a ? (a.status === 'Active' ? '<span class="badge ok">Active</span>' : '<span class="badge bad">Paused</span>') : '<span class="muted">Not set up</span>'; } }
   ],
   exportColumns: [{ label: 'Code' }, { label: 'Name' }, { label: 'GSTIN' }, { label: 'Phone' }, { label: 'Email' }, { label: 'City' }, { label: 'State' }, { label: 'Address' }],
   exportRow: s => [s.code, s.name, s.gstin, s.phone, s.email, s.city, s.state, s.address],

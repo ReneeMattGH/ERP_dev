@@ -1,59 +1,17 @@
 /* ============================================================
-   Trade Flow ERP — core: storage, auth, sync, UI, router
+   Trade Flow ERP — core: API client, live sync, auth, UI, router
    ============================================================ */
 'use strict';
 
-const STORE_KEY = 'tradeflow_erp_state_v1';
-const SESSION_KEY = 'tradeflow_erp_session';
-const DB_VERSION = 1;
-
-/* ---------- small SHA-256 (sync) ---------- */
-function sha256(ascii) {
-  ascii = unescape(encodeURIComponent(String(ascii)));
-  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
-  const maxWord = Math.pow(2, 32);
-  let result = '', words = [], asciiBitLength = ascii.length * 8;
-  let hash = sha256.h = sha256.h || [], k = sha256.k = sha256.k || [], primeCounter = k.length;
-  const isComposite = {};
-  for (let candidate = 2; primeCounter < 64; candidate++) {
-    if (!isComposite[candidate]) {
-      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
-      hash[primeCounter] = (Math.pow(candidate, .5) * maxWord) | 0;
-      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
-    }
-  }
-  ascii += '\x80';
-  while (ascii.length % 64 - 56) ascii += '\x00';
-  for (let i = 0; i < ascii.length; i++) {
-    const j = ascii.charCodeAt(i);
-    if (j >> 8) return '';
-    words[i >> 2] |= j << ((3 - i) % 4) * 8;
-  }
-  words[words.length] = (asciiBitLength / maxWord) | 0;
-  words[words.length] = asciiBitLength;
-  for (let j = 0; j < words.length;) {
-    const w = words.slice(j, j += 16), oldHash = hash;
-    hash = hash.slice(0, 8);
-    for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];
-      const temp1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i]
-        + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
-      const temp2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash = [(temp1 + temp2) | 0].concat(hash);
-      hash[4] = (hash[4] + temp1) | 0;
-    }
-    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
-  }
-  for (let i = 0; i < 8; i++) {
-    for (let j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      result += ((b < 16) ? 0 : '') + b.toString(16);
-    }
-  }
-  return result;
-}
-function hashPassword(password, salt) { return sha256(salt + '::' + password); }
-function makeSalt() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
+const DB_VERSION = 2;
+const CLIENT_ID = (() => {
+  try {
+    const key = 'tradeflow_client_id';
+    let id = sessionStorage.getItem(key);
+    if (!id) { id = 'C' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36); sessionStorage.setItem(key, id); }
+    return id;
+  } catch (e) { return 'C' + Math.random().toString(36).slice(2, 10); }
+})();
 
 /* ---------- helpers ---------- */
 const num = v => { const n = Number(String(v ?? '').replace(/,/g, '')); return isFinite(n) ? n : 0; };
@@ -85,7 +43,7 @@ function sum(arr, fn) { return arr.reduce((a, x) => a + (Number(fn ? fn(x) : x) 
 function byId(coll, id) { return (db[coll] || []).find(x => x.id === id); }
 function nameOf(coll, id, key) { const x = byId(coll, id); return x ? (x[key || 'name'] || '') : ''; }
 
-/* ---------- database ---------- */
+/* ---------- local shape of the workspace ---------- */
 function blankDb() {
   return {
     meta: { version: DB_VERSION, createdAt: new Date().toISOString() },
@@ -97,131 +55,253 @@ function blankDb() {
     attendance: [], leaves: [], payroll: [], crmLeads: [], expenseClaims: [], auditTrail: []
   };
 }
-
-function seedAdmin(state) {
-  const salt = 'sys-admin-salt';
-  state.users.push({
-    id: 'USR_ADMIN', email: 'admin@gmail.com', name: 'Administrator', company: '',
-    role: 'Admin', status: 'Active', salt, passHash: hashPassword('admin@1234', salt),
-    createdAt: new Date().toISOString()
-  });
-  state.bankAccounts.push({ id: 'ACC_CASH', name: 'Cash in Hand', type: 'Cash', opening: 0 });
-  state.bankAccounts.push({ id: 'ACC_BANK', name: 'Bank Account', type: 'Bank', opening: 0 });
-  state.financeAccounts = [
-    { id: 'FA-CASH', code: '1000', name: 'Cash in Hand', type: 'Asset', system: true },
-    { id: 'FA-BANK', code: '1010', name: 'Bank Accounts', type: 'Asset', system: true },
-    { id: 'FA-AR', code: '1100', name: 'Accounts Receivable', type: 'Asset', system: true },
-    { id: 'FA-INV', code: '1200', name: 'Inventory', type: 'Asset', system: true },
-    { id: 'FA-AP', code: '2000', name: 'Accounts Payable', type: 'Liability', system: true },
-    { id: 'FA-GSTOUT', code: '2100', name: 'Output GST', type: 'Liability', system: true },
-    { id: 'FA-GSTIN', code: '1210', name: 'Input GST', type: 'Asset', system: true },
-    { id: 'FA-CAP', code: '3000', name: 'Capital', type: 'Equity', system: true },
-    { id: 'FA-SALES', code: '4000', name: 'Sales', type: 'Income', system: true },
-    { id: 'FA-COGS', code: '5000', name: 'Cost of Goods Sold', type: 'Expense', system: true },
-    { id: 'FA-OPEX', code: '6000', name: 'Operating Expenses', type: 'Expense', system: true }
-  ];
-  return state;
-}
-
-function loadDb() {
-  let state = null;
-  try { state = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { state = null; }
-  if (!state || typeof state !== 'object') {
-    state = seedAdmin(blankDb());
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* storage blocked */ }
-  }
+function normalizeState(raw) {
   const base = blankDb();
+  const out = raw && typeof raw === 'object' ? raw : {};
   Object.keys(base).forEach(k => {
-    if (state[k] === undefined) state[k] = base[k];
-    else if (Array.isArray(base[k]) && !Array.isArray(state[k])) state[k] = [];
+    if (Array.isArray(base[k])) out[k] = Array.isArray(out[k]) ? out[k] : [];
+    else if (!out[k] || typeof out[k] !== 'object' || Array.isArray(out[k])) out[k] = base[k];
   });
-  if (!state.users.some(u => u.email === 'admin@gmail.com')) seedAdmin(state);
-  return state;
+  out.settings.stockIncludeDraft = !!out.settings.stockIncludeDraft;
+  return out;
 }
 
-window.db = loadDb();
+window.db = blankDb();
 window.Session = { user: null };
 
-let saveTimer = null;
-let bc = null;
-try { bc = new BroadcastChannel('tradeflow-erp'); } catch (e) { bc = null; }
+/* ---------- HTTP ---------- */
+const API = {
+  async call(method, path, payload) {
+    let res;
+    const headers = { 'x-client-id': CLIENT_ID };
+    if (payload !== undefined) headers['content-type'] = 'application/json';
+    try {
+      res = await fetch(path, {
+        method, headers, credentials: 'same-origin',
+        body: payload === undefined ? undefined : JSON.stringify(payload)
+      });
+    } catch (e) {
+      throw new Error('Cannot reach the server. Check that it is running.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) throw new Error((data && data.error) || ('Request failed (' + res.status + ')'));
+    return data || {};
+  },
+  get(path) { return this.call('GET', path); },
+  post(path, payload) { return this.call('POST', path, payload === undefined ? {} : payload); },
+  patch(path, payload) { return this.call('PATCH', path, payload || {}); },
+  del(path, payload) { return this.call('DELETE', path, payload); }
+};
 
-function save(opts) {
-  opts = opts || {};
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(db));
-  } catch (e) {
-    UI.toast('Could not save: browser storage is full or blocked.', 'bad');
-    return;
+/* ---------- write-through sync ----------
+   Pages mutate `db` in memory. On every save() the changed rows are
+   diffed against the last confirmed state and sent to the server,
+   which applies them in a transaction and broadcasts the change. */
+const Sync = {
+  rev: 0,
+  base: null,
+  busy: false,
+  dirty: false,
+  timer: null,
+  pending: false,
+
+  index(state) {
+    const map = {};
+    Object.keys(state).forEach(key => {
+      if (key === 'users' || key === 'meta') return;
+      const val = state[key];
+      if (Array.isArray(val)) {
+        val.forEach(row => {
+          if (!row || row.id === undefined || row.id === null) return;
+          map[key + '|' + row.id] = JSON.stringify(row);
+        });
+      } else if (val && typeof val === 'object') {
+        map['@' + key] = JSON.stringify(val);
+      }
+    });
+    return map;
+  },
+  adopt(payload) {
+    window.db = normalizeState(payload.state);
+    this.rev = Number(payload.rev) || 0;
+    this.base = this.index(window.db);
+  },
+  schedule() {
+    if (this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 50);
+  },
+  async flush() {
+    if (this.busy) { this.dirty = true; return; }
+    if (!Session.user || !Auth.isStaff()) return;
+    const current = this.index(db);
+    const base = this.base || {};
+    const sets = [];
+    const dels = [];
+    Object.keys(current).forEach(key => {
+      if (current[key] === base[key]) return;
+      const cut = key.indexOf('|');
+      if (cut < 0) { sets.push({ coll: key.slice(1), row: JSON.parse(current[key]) }); return; }
+      sets.push({ coll: key.slice(0, cut), id: key.slice(cut + 1), row: JSON.parse(current[key]) });
+    });
+    Object.keys(base).forEach(key => {
+      if (key in current || key.charAt(0) === '@') return;
+      const cut = key.indexOf('|');
+      if (cut < 0) return;
+      dels.push({ coll: key.slice(0, cut), id: key.slice(cut + 1) });
+    });
+    if (!sets.length && !dels.length) return;
+    this.busy = true;
+    try {
+      const res = await API.call('POST', '/api/sync', { sets, dels });
+      this.rev = Number(res.rev) || this.rev;
+      this.base = current;
+    } catch (err) {
+      UI.toast(err.message, 'bad');
+    } finally {
+      this.busy = false;
+      if (this.dirty) { this.dirty = false; this.schedule(); }
+    }
   }
-  if (bc && !opts.silent) { try { bc.postMessage({ type: 'changed', at: Date.now(), by: Session.user?.email || '' }); } catch (e) {} }
+};
+function save() {
+  Sync.schedule();
   if (typeof App !== 'undefined' && App.onChange) App.onChange();
 }
 
-function adoptExternalState() {
-  let next = null;
-  try { next = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) {}
-  if (!next) return;
-  window.db = next;
-  if (typeof App !== 'undefined' && App.rerender) App.rerender();
-}
-if (bc) bc.onmessage = e => { if (e.data && e.data.type === 'changed') adoptExternalState(); };
-window.addEventListener('storage', e => { if (e.key === STORE_KEY) adoptExternalState(); });
+/* ---------- live updates ---------- */
+const Live = {
+  ws: null,
+  timer: null,
+  heart: null,
+  retry: 0,
+  connected: false,
+  stopped: true,
+
+  connect() {
+    this.close();
+    this.stopped = false;
+    if (!Session.user) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws;
+    try { ws = new WebSocket(proto + '//' + location.host + '/ws'); } catch (e) { this.retryConnect(); return; }
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 0;
+      this.connected = true;
+      this.paint();
+      clearInterval(this.heart);
+      this.heart = setInterval(() => { try { ws.send('ping'); } catch (e) { /* ignore */ } }, 45000);
+    };
+    ws.onmessage = e => {
+      let msg = null;
+      try { msg = JSON.parse(e.data); } catch (err) { return; }
+      if (msg && msg.type === 'changed' && msg.origin !== CLIENT_ID) this.refresh(msg.by);
+    };
+    ws.onclose = () => {
+      this.connected = false;
+      clearInterval(this.heart);
+      this.paint();
+      if (!this.stopped) this.retryConnect();
+    };
+    ws.onerror = () => {};
+  },
+  retryConnect() {
+    clearTimeout(this.timer);
+    const wait = Math.min(15000, 700 * Math.pow(1.8, this.retry++));
+    this.timer = setTimeout(() => { if (!this.stopped) this.connect(); }, wait);
+  },
+  close() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    clearInterval(this.heart);
+    if (this.ws) { try { this.ws.onclose = null; this.ws.close(); } catch (e) { /* ignore */ } }
+    this.ws = null;
+    this.connected = false;
+    this.paint();
+  },
+  async refresh(by) {
+    if (!Session.user) return;
+    try {
+      const res = await API.call('GET', '/api/state');
+      Sync.adopt(res);
+      if (res.user) Session.user = res.user;
+    } catch (e) { return; }
+    const root = document.getElementById('modalRoot');
+    if (root && !root.hidden) {
+      if (!Sync.pending) {
+        Sync.pending = true;
+        UI.toast((by ? by + ' ' : 'Someone ') + 'changed data. Close this window to refresh.', 'warn');
+      }
+      return;
+    }
+    Sync.pending = false;
+    if (typeof App !== 'undefined' && Session.user) {
+      App.updateUserChrome();
+      App.buildNav();
+      App.rerender();
+    }
+  },
+  paint() {
+    const pill = document.querySelector('.live-pill');
+    if (!pill) return;
+    const label = pill.querySelector('span');
+    pill.classList.toggle('is-off', !this.connected);
+    if (label) label.textContent = this.connected ? 'Live' : 'Reconnecting';
+    pill.title = this.connected
+      ? 'Connected to the server — changes appear for everyone instantly'
+      : 'Trying to reconnect to the server';
+  }
+};
 
 /* ---------- auth ---------- */
 const Auth = {
   async login(email, password) {
-    const u = (db.users || []).find(x => norm(x.email) === norm(email));
-    if (!u) throw new Error('No account found for that email address.');
-    if (u.status !== 'Active') throw new Error('This account has been disabled. Contact your administrator.');
-    if (hashPassword(password, u.salt) !== u.passHash) throw new Error('Incorrect password. Please try again.');
-    Session.user = u;
-    try { sessionStorage.setItem(SESSION_KEY, u.id); } catch (e) {}
-    this.enter();
+    const res = await API.call('POST', '/api/login', { email, password });
+    this.enterWith(res);
   },
-  async register({ name, email, password, company }) {
-    const clean = norm(email);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) throw new Error('Enter a valid email address.');
-    if (clean === 'admin@gmail.com') throw new Error('This address is reserved for the system administrator.');
-    if ((db.users || []).some(u => norm(u.email) === clean)) throw new Error('An account with this email already exists.');
-    if (String(password).length < 6) throw new Error('Password must be at least 6 characters.');
-    const salt = makeSalt();
-    const user = {
-      id: uid('USR'), email: clean, name: String(name || '').trim() || clean.split('@')[0],
-      company: String(company || '').trim(), role: 'User', status: 'Active',
-      salt, passHash: hashPassword(password, salt), createdAt: new Date().toISOString()
-    };
-    db.users.push(user);
-    if (!db.company.name && user.company) db.company.name = user.company;
-    Audit.log('SIGNUP', 'User', user.email, 'Account created');
-    save();
-    Session.user = user;
-    try { sessionStorage.setItem(SESSION_KEY, user.id); } catch (e) {}
+  async register(payload) {
+    const res = await API.call('POST', '/api/register', payload);
+    this.enterWith(res);
+  },
+  enterWith(res) {
+    Sync.adopt(res);
+    Session.user = res.user;
     this.enter();
   },
   enter() {
     document.getElementById('authScreen').hidden = true;
     document.getElementById('appShell').hidden = false;
     App.mount();
+    Live.connect();
   },
-  logout() {
+  async logout() {
+    Live.close();
+    try { await API.call('POST', '/api/logout'); } catch (e) { /* offline sign-out still clears the screen */ }
     Session.user = null;
-    try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+    Sync.base = null;
+    Sync.pending = false;
+    window.db = blankDb();
     document.getElementById('appShell').hidden = true;
     document.getElementById('authScreen').hidden = false;
+    document.getElementById('sideNav').innerHTML = '';
+    document.getElementById('view').innerHTML = '';
     location.hash = '';
   },
-  restore() {
-    let id = null;
-    try { id = sessionStorage.getItem(SESSION_KEY); } catch (e) {}
-    if (!id) return false;
-    const u = (db.users || []).find(x => x.id === id && x.status === 'Active');
-    if (!u) return false;
-    Session.user = u;
-    this.enter();
+  async restore() {
+    const res = await API.call('GET', '/api/me');
+    this.enterWith(res);
     return true;
   },
-  isAdmin() { return Session.user && Session.user.role === 'Admin'; }
+  async reload() {
+    const res = await API.call('GET', '/api/state');
+    Sync.adopt(res);
+    if (res.user) Session.user = res.user;
+    return res;
+  },
+  isAdmin() { return !!Session.user && Session.user.role === 'Admin'; },
+  isStaff() { return !!Session.user && (Session.user.role === 'Admin' || Session.user.role === 'User'); },
+  isParty() { return !!Session.user && (Session.user.role === 'Customer' || Session.user.role === 'Supplier'); }
 };
 
 /* ---------- audit ---------- */
@@ -241,18 +321,20 @@ const Audit = {
 const UI = {
   toast(msg, type) {
     const root = document.getElementById('toastRoot');
+    if (!root) return;
     const el = document.createElement('div');
     el.className = 'toast ' + (type || '');
     el.textContent = msg;
     root.appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.25s'; setTimeout(() => el.remove(), 260); }, 3200);
+    while (root.children.length > 4) root.removeChild(root.firstChild);
+    setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.25s'; setTimeout(() => el.remove(), 260); }, 3400);
   },
   openModal(cfg) {
     const root = document.getElementById('modalRoot');
     const wrap = document.createElement('div');
     wrap.className = 'modal' + (cfg.wide ? ' wide' : '');
     wrap.innerHTML = `
-      <div class="modal-head"><h3>${esc(cfg.title || '')}</h3><button class="modal-close" data-close>&times;</button></div>
+      <div class="modal-head"><h3>${esc(cfg.title || '')}</h3><button class="modal-close" data-close aria-label="Close">&times;</button></div>
       <form novalidate ${cfg.formId ? `id="${cfg.formId}"` : ''}>
         <div class="modal-body">${cfg.body || ''}</div>
         ${cfg.footer === false ? '' : `<div class="modal-foot">${cfg.footerLeft || ''}
@@ -262,14 +344,22 @@ const UI = {
     root.innerHTML = '';
     root.appendChild(wrap);
     root.hidden = false;
-    const close = () => { root.hidden = true; root.innerHTML = ''; if (cfg.onClose) cfg.onClose(); };
+    const close = () => {
+      root.hidden = true;
+      root.innerHTML = '';
+      if (cfg.onClose) cfg.onClose();
+      if (Sync.pending) {
+        Sync.pending = false;
+        setTimeout(() => { if (Session.user && typeof Live !== 'undefined') Live.refresh(''); }, 30);
+      }
+    };
     wrap.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
     root.onclick = e => { if (e.target === root) close(); };
     const form = wrap.querySelector('form');
     if (form) form.addEventListener('submit', async e => {
       e.preventDefault();
       const btn = form.querySelector('button[type=submit]');
-      if (btn) { btn.disabled = true; }
+      if (btn) btn.disabled = true;
       try {
         const res = cfg.onSubmit ? await cfg.onSubmit(form, wrap) : true;
         if (res !== false) close();
@@ -277,7 +367,7 @@ const UI = {
         UI.toast(err.message || String(err), 'bad');
       } finally { if (btn) btn.disabled = false; }
     });
-    const first = wrap.querySelector('input:not([readonly]),select,textarea');
+    const first = wrap.querySelector('input:not([readonly]):not([type=hidden]),select,textarea');
     if (first) setTimeout(() => first.focus(), 40);
     if (cfg.onMount) cfg.onMount(wrap);
     return { el: wrap, close };
@@ -285,16 +375,16 @@ const UI = {
   confirm(message, opts) {
     opts = opts || {};
     return new Promise(resolve => {
+      let answered = false;
+      const done = val => { if (!answered) { answered = true; resolve(val); } };
       const m = this.openModal({
         title: opts.title || 'Please confirm',
         body: `<p style="font-size:13.5px;line-height:1.6">${message}</p>`,
         submitLabel: opts.confirmLabel || 'Confirm',
-        onSubmit: () => { resolve(true); },
-        onClose: () => resolve(false)
+        onSubmit: () => { done(true); },
+        onClose: () => done(false)
       });
-      const cancelBtn = m.el.querySelector('[data-close]');
-      if (cancelBtn) cancelBtn.addEventListener('click', () => resolve(false));
-      m.el.querySelector('.modal-close').addEventListener('click', () => resolve(false));
+      m.el.querySelectorAll('[data-close], .modal-close').forEach(b => b.addEventListener('click', () => done(false)));
     });
   },
   print(html) {
@@ -401,15 +491,31 @@ const NAV = [
     { id: 'audit', label: 'Audit Trail', admin: true }] }
 ];
 
+function NAV_PARTY() {
+  const supplier = Session.user && Session.user.role === 'Supplier';
+  return [
+    { group: 'My account', items: [
+      { id: 'portal', label: 'Overview' },
+      { id: 'portal-invoices', label: supplier ? 'Bills' : 'Invoices' },
+      { id: 'portal-payments', label: supplier ? 'Payments' : 'Receipts' },
+      { id: 'portal-statement', label: 'Statement of account' }
+    ] },
+    { group: 'Profile', items: [{ id: 'portal-profile', label: 'Company details' }] }
+  ];
+}
+function navFor() { return Auth.isParty() ? NAV_PARTY() : NAV; }
+
 const App = {
   pages: {},
   current: 'dashboard',
   register(id, def) { this.pages[id] = def; },
+  home() { return Auth.isParty() ? 'portal' : 'dashboard'; },
   mount() {
     this.buildNav();
     this.updateUserChrome();
     const dateEl = document.getElementById('topbarDate');
     if (dateEl) dateEl.textContent = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+    if (typeof Live !== 'undefined') Live.paint();
     if (!this._mounted) {
       this._mounted = true;
       window.addEventListener('hashchange', () => this.renderFromHash());
@@ -418,11 +524,11 @@ const App = {
   },
   buildNav() {
     const nav = document.getElementById('sideNav');
-    nav.innerHTML = NAV.map(g => {
+    nav.innerHTML = navFor().map(g => {
       const items = g.items.filter(it => !it.admin || Auth.isAdmin());
       if (!items.length) return '';
       return `<div class="nav-group"><div class="nav-group-title">${esc(g.group)}</div>
-        ${items.map(it => `<button class="nav-link" data-nav="${it.id}"><span class="dot"></span>${esc(it.label)}</button>`).join('')}
+        ${items.map(it => `<button class="nav-link" data-nav="${it.id}"><span>${esc(it.label)}</span></button>`).join('')}
       </div>`;
     }).join('');
     nav.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => {
@@ -433,17 +539,20 @@ const App = {
   updateUserChrome() {
     const u = Session.user || {};
     const initials = (u.name || u.email || 'U').trim().split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase();
-    document.getElementById('sideAvatar').textContent = initials || 'U';
-    document.getElementById('sideUserName').textContent = u.name || u.email;
-    document.getElementById('sideUserRole').textContent = u.role || 'User';
+    const avatar = document.getElementById('sideAvatar');
+    const name = document.getElementById('sideUserName');
+    const role = document.getElementById('sideUserRole');
+    if (avatar) avatar.textContent = initials || 'U';
+    if (name) name.textContent = u.name || u.email || '—';
+    if (role) role.textContent = u.role === 'Admin' ? 'Administrator' : u.role === 'Customer' ? 'Customer portal' : u.role === 'Supplier' ? 'Supplier portal' : 'Team member';
   },
   renderFromHash() {
     if (!Session.user) return;
-    const id = (location.hash || '').replace(/^#\/?/, '') || 'dashboard';
-    this.go(id, true);
+    const raw = (location.hash || '').replace(/^#\/?/, '').trim();
+    this.go(raw || this.home(), true);
   },
   go(id, fromHash) {
-    if (!this.pages[id]) id = 'dashboard';
+    if (!this.pages[id]) id = this.home();
     this.current = id;
     if (!fromHash && location.hash !== '#/' + id) { location.hash = '#/' + id; return; }
     document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('is-active', b.dataset.nav === id));
@@ -465,7 +574,7 @@ const App = {
 
 /* ---------- page helpers ---------- */
 function head(title, sub, actions) {
-  return `<div class="page-head"><div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</div>
+  return `<div class="page-head"><div><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}</div>
     <div class="page-actions">${actions || ''}</div></div>`;
 }
 function stat(k, val, sub, tone) {

@@ -1,3 +1,6 @@
 .freebuff/
 .cloud-attachments/
+node_modules/
+data/
 .DS_Store
+*.log

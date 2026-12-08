@@ -90,8 +90,8 @@ App.register('dashboard', {
             ${!hasTrend ? `<div class="muted" style="margin:auto;font-size:13px;text-align:center">No invoiced sales or purchases in the last six months yet.</div>` : months.map(m => `
               <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end">
                 <div style="display:flex;gap:4px;align-items:flex-end;height:100%;width:100%;justify-content:center">
-                  <div title="Sales ${money(m.sales)}" style="width:38%;max-width:26px;height:${Math.max(2, (m.sales / maxVal) * 100)}%;border-radius:5px 5px 0 0;background:linear-gradient(180deg,#6366f1,#4338ca)"></div>
-                  <div title="Purchase ${money(m.purchase)}" style="width:38%;max-width:26px;height:${Math.max(2, (m.purchase / maxVal) * 100)}%;border-radius:5px 5px 0 0;background:#cbd5e1"></div>
+                  <div title="Sales ${money(m.sales)}" style="width:38%;max-width:26px;height:${Math.max(2, (m.sales / maxVal) * 100)}%;border-radius:3px 3px 0 0;background:var(--brand)"></div>
+                  <div title="Purchase ${money(m.purchase)}" style="width:38%;max-width:26px;height:${Math.max(2, (m.purchase / maxVal) * 100)}%;border-radius:3px 3px 0 0;background:#cfcec4"></div>
                 </div>
                 <span class="tag">${m.label}</span>
               </div>`).join('')}

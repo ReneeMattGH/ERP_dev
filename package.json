@@ -1,0 +1,14 @@
+{
+  "name": "trade-flow-erp",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Trade Flow ERP — sales, purchasing, inventory, accounts, payroll and manufacturing with a SQLite backend and live multi-user updates.",
+  "type": "module",
+  "scripts": {
+    "start": "bun run server/index.js",
+    "dev": "bun --watch server/index.js"
+  },
+  "engines": {
+    "bun": ">=1.2"
+  }
+}
