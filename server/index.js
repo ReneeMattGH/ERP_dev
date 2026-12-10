@@ -125,6 +125,27 @@ async function serveStatic(pathname) {
   });
 }
 
+/* ---------------- email (OTP) ---------------- */
+async function sendOtpEmail(email, code) {
+  const key = process.env.VIPVAP_API_KEY || process.env.EMAIL_API_KEY;
+  if (!key) {
+    console.log('[dev otp] ' + email + ': ' + code);
+    return { sent: false, dev: true };
+  }
+  const res = await fetch('https://api.vipvap.xyz/v1/send', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient: email, code: String(code) })
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    const e = new Error('Could not send the verification email. ' + String(text).slice(0, 200));
+    e.status = 502;
+    throw e;
+  }
+  return { sent: true, dev: false };
+}
+
 /* ---------------- server ---------------- */
 const server = Bun.serve({
   hostname: HOST,
@@ -181,13 +202,45 @@ const server = Bun.serve({
 
       if (path === '/api/register' && method === 'POST') {
         const data = await readBody(req);
-        const user = store.register({
+        const pending = store.createPendingRegistration({
           name: data.name, email: data.email, password: data.password,
           company: data.company, role: data.role
         });
+        let emailResult;
+        try {
+          emailResult = await sendOtpEmail(pending.email, pending.code);
+        } catch (err) {
+          store.deletePendingRegistration(pending.email);
+          throw err;
+        }
+        return json({
+          pending: true, email: pending.email, expiresIn: pending.expiresIn,
+          devCode: emailResult && emailResult.dev ? pending.code : undefined
+        }, 202);
+      }
+
+      if (path === '/api/verify-otp' && method === 'POST') {
+        const data = await readBody(req);
+        const user = store.verifyRegistration({ email: data.email, code: data.code });
         const session = store.createSession(user.id, SESSION_DAYS);
+        store.logAudit(user.email, 'LOGIN', 'Session', '', 'Signed in after email verification');
         broadcast({ rev: store.rev(), by: user.email, origin: clientId(req), colls: ['users'] });
-        return json({ user, state: store.stateFor(user), rev: store.rev() }, 201, { 'set-cookie': sessionCookie(session.token) });
+        return json({ user, state: store.stateFor(user), rev: store.rev() }, 200, { 'set-cookie': sessionCookie(session.token) });
+      }
+
+      if (path === '/api/resend-otp' && method === 'POST') {
+        const data = await readBody(req);
+        const pending = store.resendRegistrationOtp(data.email);
+        let emailResult;
+        try {
+          emailResult = await sendOtpEmail(pending.email, pending.code);
+        } catch (err) {
+          throw err;
+        }
+        return json({
+          pending: true, email: pending.email, expiresIn: pending.expiresIn,
+          devCode: emailResult && emailResult.dev ? pending.code : undefined
+        }, 202);
       }
 
       if (path === '/api/logout' && method === 'POST') {

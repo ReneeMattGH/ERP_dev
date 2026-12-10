@@ -261,8 +261,14 @@ const Auth = {
     this.enterWith(res);
   },
   async register(payload) {
-    const res = await API.call('POST', '/api/register', payload);
+    return await API.call('POST', '/api/register', payload);
+  },
+  async verifyOtp(email, code) {
+    const res = await API.call('POST', '/api/verify-otp', { email, code });
     this.enterWith(res);
+  },
+  async resendOtp(email) {
+    return await API.call('POST', '/api/resend-otp', { email });
   },
   enterWith(res) {
     Sync.adopt(res);

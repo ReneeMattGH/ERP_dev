@@ -33,7 +33,7 @@
 
   <section class="auth-panel">
     <div class="auth-card">
-      <div class="auth-tabs">
+      <div class="auth-tabs" id="authTabs">
         <button class="auth-tab is-active" data-tab="login">Sign in</button>
         <button class="auth-tab" data-tab="register">Create account</button>
       </div>
@@ -71,6 +71,18 @@
         <p class="auth-note" id="regNote">Team accounts get full access to sales, purchasing, inventory, accounts and payroll.</p>
         <div class="form-error" id="registerError" hidden></div>
         <button class="btn btn-primary btn-block" type="submit">Create account</button>
+      </form>
+
+      <form id="verifyForm" class="auth-form" hidden>
+        <h2>Verify your email</h2>
+        <p class="muted">We sent a 6-digit code to <b id="verifyEmailText"></b>. Enter it below to activate your account.</p>
+        <label class="field"><span>Verification code</span>
+          <input type="text" name="code" placeholder="123456" required maxlength="6" inputmode="numeric" autocomplete="one-time-code" /></label>
+        <div class="form-error" id="verifyError" hidden></div>
+        <div class="auth-note" id="verifyDev" hidden></div>
+        <button class="btn btn-primary btn-block" type="submit">Verify and continue</button>
+        <button type="button" class="btn btn-ghost btn-block" id="resendOtpBtn">Resend code</button>
+        <button type="button" class="btn btn-ghost btn-block" id="backToRegister">Back to sign up</button>
       </form>
     </div>
     <p class="auth-legal">Access is authenticated and recorded in the audit trail.</p>

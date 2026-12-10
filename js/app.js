@@ -6,6 +6,8 @@
 /* ---------- auth screen ---------- */
 document.querySelectorAll('.auth-tab').forEach(tab => {
   tab.addEventListener('click', () => {
+    pendingVerifyEmail = null;
+    document.getElementById('verifyForm').hidden = true;
     document.querySelectorAll('.auth-tab').forEach(t => t.classList.toggle('is-active', t === tab));
     const isLogin = tab.dataset.tab === 'login';
     document.getElementById('loginForm').hidden = !isLogin;
@@ -65,6 +67,42 @@ document.getElementById('loginForm').addEventListener('submit', async e => {
   }
 });
 
+let pendingVerifyEmail = null;
+function showVerifyForm(email, devCode) {
+  document.getElementById('loginForm').hidden = true;
+  document.getElementById('registerForm').hidden = true;
+  const tabs = document.getElementById('authTabs');
+  if (tabs) tabs.hidden = true;
+  const vf = document.getElementById('verifyForm');
+  vf.hidden = false;
+  document.getElementById('verifyEmailText').textContent = email;
+  const dev = document.getElementById('verifyDev');
+  if (devCode) { dev.textContent = 'Development mode: your verification code is ' + devCode; dev.hidden = false; }
+  else { dev.hidden = true; dev.textContent = ''; }
+  const err = document.getElementById('verifyError');
+  if (err) { err.hidden = true; err.textContent = ''; }
+  const input = vf.querySelector('input[name=code]');
+  if (input) { input.value = ''; setTimeout(() => input.focus(), 40); }
+}
+function showRegisterForm() {
+  pendingVerifyEmail = null;
+  document.getElementById('verifyForm').hidden = true;
+  document.getElementById('loginForm').hidden = true;
+  document.getElementById('registerForm').hidden = false;
+  const tabs = document.getElementById('authTabs');
+  if (tabs) tabs.hidden = false;
+  document.querySelectorAll('.auth-tab').forEach(t => t.classList.toggle('is-active', t.dataset.tab === 'register'));
+}
+function showLoginForm() {
+  pendingVerifyEmail = null;
+  document.getElementById('verifyForm').hidden = true;
+  document.getElementById('registerForm').hidden = true;
+  document.getElementById('loginForm').hidden = false;
+  const tabs = document.getElementById('authTabs');
+  if (tabs) tabs.hidden = false;
+  document.querySelectorAll('.auth-tab').forEach(t => t.classList.toggle('is-active', t.dataset.tab === 'login'));
+}
+
 document.getElementById('registerForm').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target;
@@ -78,20 +116,61 @@ document.getElementById('registerForm').addEventListener('submit', async e => {
   }
   if (btn) { btn.disabled = true; btn.textContent = 'Creating account…'; }
   try {
-    await Auth.register({
+    const res = await Auth.register({
       name: f.name.value, company: f.company.value,
       email: f.email.value, password: f.password.value,
       role: f.role ? f.role.value : 'User'
     });
+    pendingVerifyEmail = res.email;
     f.reset();
     syncRegisterCopy();
-    UI.toast('Account created. You are now signed in.', 'ok');
+    showVerifyForm(res.email, res.devCode);
+    UI.toast('Verification code sent to your email.', 'ok');
   } catch (ex) {
     err.textContent = ex.message;
     err.hidden = false;
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Create account'; }
   }
+});
+
+document.getElementById('verifyForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const err = document.getElementById('verifyError');
+  const btn = f.querySelector('button[type=submit]');
+  err.hidden = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Verifying…'; }
+  try {
+    await Auth.verifyOtp(pendingVerifyEmail, f.code.value.trim());
+    pendingVerifyEmail = null;
+    UI.toast('Email verified. Welcome!', 'ok');
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Verify and continue'; }
+  }
+});
+
+document.getElementById('resendOtpBtn').addEventListener('click', async () => {
+  if (!pendingVerifyEmail) return;
+  const btn = document.getElementById('resendOtpBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await Auth.resendOtp(pendingVerifyEmail);
+    showVerifyForm(res.email, res.devCode);
+    UI.toast('A new code has been sent.', 'ok');
+  } catch (ex) {
+    const err = document.getElementById('verifyError');
+    if (err) { err.textContent = ex.message; err.hidden = false; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('backToRegister').addEventListener('click', () => {
+  showRegisterForm();
 });
 
 /* ---------- global actions ---------- */

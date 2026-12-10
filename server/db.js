@@ -76,6 +76,12 @@ export function openStore(dbPath) {
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pending_registrations (
+      email TEXT PRIMARY KEY, name TEXT NOT NULL, company TEXT NOT NULL,
+      role TEXT NOT NULL, password_hash TEXT NOT NULL, otp_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS meta_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS records_coll ON records(coll);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -102,6 +108,15 @@ export function openStore(dbPath) {
     putSession: db.query('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
     delSession: db.query('DELETE FROM sessions WHERE token = ?'),
     delUserSessions: db.query('DELETE FROM sessions WHERE user_id = ?'),
+    pendingByEmail: db.query('SELECT * FROM pending_registrations WHERE email = ?'),
+    putPending: db.query(`INSERT INTO pending_registrations (email, name, company, role, password_hash, otp_hash, expires_at, attempts, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ON CONFLICT(email) DO UPDATE SET name = excluded.name, company = excluded.company, role = excluded.role,
+        password_hash = excluded.password_hash, otp_hash = excluded.otp_hash, expires_at = excluded.expires_at,
+        attempts = 0, created_at = excluded.created_at`),
+    delPending: db.query('DELETE FROM pending_registrations WHERE email = ?'),
+    updatePendingOtp: db.query('UPDATE pending_registrations SET otp_hash = ?, expires_at = ?, attempts = 0 WHERE email = ?'),
+    updatePendingAttempts: db.query('UPDATE pending_registrations SET attempts = ? WHERE email = ?'),
     rev: db.query(`SELECT value FROM meta_state WHERE key = 'rev'`)
   };
 
@@ -284,7 +299,9 @@ export function openStore(dbPath) {
     db.query('DELETE FROM sessions WHERE expires_at < ?').run(nowISO());
   }
 
-  function register({ name, email, password, company, role }) {
+  function genOtp() { return String(Math.floor(100000 + Math.random() * 900000)); }
+
+  function createPendingRegistration({ name, email, password, company, role }) {
     const clean = norm(email);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) throw new Error('Enter a valid email address.');
     if (clean === ADMIN_EMAIL) throw new Error('This address is reserved for the system administrator.');
@@ -293,31 +310,63 @@ export function openStore(dbPath) {
     const wanted = role === 'Customer' || role === 'Supplier' ? role : 'User';
     const displayName = String(name || '').trim() || clean.split('@')[0];
     const orgName = String(company || '').trim();
+    const code = genOtp();
+    const expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    db.transaction(() => {
+      q.putPending.run(clean, displayName, orgName, wanted, hash(password), hash(code), expires, nowISO());
+    })();
+    logAudit(clean, 'SIGNUP_STARTED', wanted === 'User' ? 'User' : wanted, clean, 'Email verification pending');
+    return { email: clean, code, expiresIn: 600 };
+  }
+
+  function verifyRegistration({ email, code }) {
+    const clean = norm(email);
+    const pending = q.pendingByEmail.get(clean);
+    if (!pending) throw new Error('No pending registration for this email. Please sign up again.');
+    if (new Date(pending.expires_at).getTime() < Date.now()) throw new Error('Your verification code has expired. Request a new one.');
+    if (pending.attempts >= 5) throw new Error('Too many incorrect attempts. Request a new code.');
+    q.updatePendingAttempts.run(pending.attempts + 1, clean);
+    if (!verify(code, pending.otp_hash)) throw new Error('Incorrect verification code.');
 
     const created = db.transaction(() => {
       let partyId = null;
-      if (wanted !== 'User') {
-        const coll = wanted === 'Customer' ? 'customers' : 'suppliers';
-        const prefix = wanted === 'Customer' ? 'CUS' : 'SUP';
-        const code = nextCode(coll, prefix);
-        const party = wanted === 'Customer'
-          ? { id: code, code, name: orgName || displayName, gstin: '', phone: '', email: clean, city: '', state: 'Tamil Nadu', address: '', territory: '', salesPersonId: '' }
-          : { id: code, code, name: orgName || displayName, gstin: '', phone: '', email: clean, city: '', state: 'Tamil Nadu', address: '', contactPerson: displayName };
-        q.putRec.run(coll, code, JSON.stringify(party), nowISO());
-        partyId = code;
+      if (pending.role !== 'User') {
+        const coll = pending.role === 'Customer' ? 'customers' : 'suppliers';
+        const prefix = pending.role === 'Customer' ? 'CUS' : 'SUP';
+        const partyCode = nextCode(coll, prefix);
+        const party = pending.role === 'Customer'
+          ? { id: partyCode, code: partyCode, name: pending.company || pending.name, gstin: '', phone: '', email: clean, city: '', state: 'Tamil Nadu', address: '', territory: '', salesPersonId: '' }
+          : { id: partyCode, code: partyCode, name: pending.company || pending.name, gstin: '', phone: '', email: clean, city: '', state: 'Tamil Nadu', address: '', contactPerson: pending.name };
+        q.putRec.run(coll, partyCode, JSON.stringify(party), nowISO());
+        partyId = partyCode;
       }
       const id = rid('USR_');
-      q.putUser.run(id, clean, displayName, wanted, 'Active', partyId, hash(password), 0, nowISO());
-      if (wanted === 'User') {
+      q.putUser.run(id, clean, pending.name, pending.role, 'Active', partyId, pending.password_hash, 0, nowISO());
+      if (pending.role === 'User') {
         const co = JSON.parse((q.getSingle.get('company') || {}).data || '{}');
-        if (!co.name && orgName) q.putSingle.run('company', JSON.stringify({ ...co, name: orgName }), nowISO());
+        if (!co.name && pending.company) q.putSingle.run('company', JSON.stringify({ ...co, name: pending.company }), nowISO());
       }
+      q.delPending.run(clean);
       return id;
     })();
 
-    logAudit(clean, 'SIGNUP', wanted === 'User' ? 'User' : wanted, clean, wanted === 'User' ? 'Team account created' : `${wanted} portal account created`);
+    logAudit(clean, 'SIGNUP', pending.role === 'User' ? 'User' : pending.role, clean, pending.role === 'User' ? 'Team account created' : `${pending.role} portal account created`);
     bumpRev();
     return publicUser(q.userById.get(created));
+  }
+
+  function resendRegistrationOtp(email) {
+    const clean = norm(email);
+    const pending = q.pendingByEmail.get(clean);
+    if (!pending) throw new Error('No pending registration for this email. Please sign up again.');
+    const code = genOtp();
+    const expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    q.updatePendingOtp.run(hash(code), expires, clean);
+    return { email: clean, code, expiresIn: 600 };
+  }
+
+  function deletePendingRegistration(email) {
+    q.delPending.run(norm(email));
   }
 
   function nextCode(coll, prefix) {
@@ -464,6 +513,7 @@ export function openStore(dbPath) {
       q.putSingle.run('settings', JSON.stringify({ stockIncludeDraft: false, currency: 'INR' }), nowISO());
       db.query(`DELETE FROM users WHERE role <> 'Admin'`).run();
       db.query('DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)').run();
+      db.query('DELETE FROM pending_registrations').run();
     })();
     logAudit('admin', 'RESET', 'Workspace', 'all', 'All business data cleared');
     return bumpRev();
@@ -492,7 +542,8 @@ export function openStore(dbPath) {
 
   Object.assign(store, {
     rev, bumpRev, readState, stateFor, applySync, logAudit,
-    login, createSession, sessionUser, destroySession, purgeSessions, register,
+    login, createSession, sessionUser, destroySession, purgeSessions,
+    createPendingRegistration, verifyRegistration, resendRegistrationOtp, deletePendingRegistration,
     createUser, updateUser, deleteUser, setPartyAccount, revokePartyAccount, partyAccounts, changePassword,
     updatePartyProfile, resetBusinessData, importState, nextCode
   });
