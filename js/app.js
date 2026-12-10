@@ -60,7 +60,9 @@ document.getElementById('loginForm').addEventListener('submit', async e => {
     f.reset();
     UI.toast('Signed in. Welcome back.', 'ok');
   } catch (ex) {
-    err.textContent = ex.message;
+    let msg = ex.message || 'Request failed';
+    if (/404|Cannot reach|Failed to fetch/i.test(msg)) msg = 'Server not running. Start it with: bun run server/index.js';
+    err.textContent = msg;
     err.hidden = false;
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Sign in'; }
@@ -127,7 +129,9 @@ document.getElementById('registerForm').addEventListener('submit', async e => {
     showVerifyForm(res.email, res.devCode);
     UI.toast('Verification code sent to your email.', 'ok');
   } catch (ex) {
-    err.textContent = ex.message;
+    let msg = ex.message || 'Request failed';
+    if (/404|Cannot reach|Failed to fetch/i.test(msg)) msg = 'Server not running. Start it with: bun run server/index.js';
+    err.textContent = msg;
     err.hidden = false;
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Create account'; }
@@ -548,4 +552,18 @@ document.addEventListener('keydown', e => {
       box.hidden = false;
     }
   }
+})();
+
+/* ---------- server health check ---------- */
+(async function checkServer() {
+  let ok = false;
+  try {
+    const r = await fetch('/api/health', { cache: 'no-store' });
+    ok = r.ok;
+  } catch (e) { ok = false; }
+  if (ok) return;
+  const banner = document.createElement('div');
+  banner.style.cssText = 'position:fixed;top:0;left:0;right:0;padding:10px 14px;background:#fdecea;color:#8a2f24;font-size:13px;text-align:center;z-index:9999;font-weight:600';
+  banner.textContent = 'Server not running. Open a terminal in the project folder and run: bun run server/index.js';
+  document.body.appendChild(banner);
 })();
