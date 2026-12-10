@@ -78,7 +78,7 @@ function showVerifyForm(email, devCode) {
   document.getElementById('verifyEmailText').textContent = email;
   const dev = document.getElementById('verifyDev');
   if (devCode) { dev.textContent = 'Development mode: your verification code is ' + devCode; dev.hidden = false; }
-  else { dev.hidden = true; dev.textContent = ''; }
+  else { dev.textContent = 'We sent a 6-digit code to your email. Enter it below to continue.'; dev.hidden = false; }
   const err = document.getElementById('verifyError');
   if (err) { err.hidden = true; err.textContent = ''; }
   const input = vf.querySelector('input[name=code]');

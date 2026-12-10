@@ -6,9 +6,20 @@
 'use strict';
 
 import { openStore } from './db.js';
+import { readFileSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '..');
+
+// load a local .env file if present, so email keys are picked up
+try {
+  const envText = readFileSync(join(ROOT, '.env'), 'utf8');
+  envText.split(/\r?\n/).forEach(line => {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (!m) return;
+    if (process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+  });
+} catch { /* no .env file */ }
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '127.0.0.1';
 const DB_PATH = process.env.TF_DB || join(ROOT, 'data', 'tradeflow.db');
@@ -175,7 +186,7 @@ const server = Bun.serve({
       if (!sameOrigin(req) && method !== 'GET') return fail(403, 'Cross-origin request blocked.');
 
       if (path === '/api/health') {
-        return json({ ok: true, rev: store.rev(), service: 'trade-flow-erp' });
+        return json({ ok: true, rev: store.rev(), service: 'trade-flow-erp', emailConfigured: !!(process.env.VIPVAP_API_KEY || process.env.EMAIL_API_KEY) });
       }
 
       if (path === '/api/login' && method === 'POST') {
