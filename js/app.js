@@ -35,13 +35,19 @@ function syncRegisterCopy() {
 }
 if (roleSelect) { roleSelect.addEventListener('change', syncRegisterCopy); syncRegisterCopy(); }
 
-['loginForm', 'registerForm'].forEach(id => {
+['loginForm', 'registerForm', 'verifyForm'].forEach(id => {
   const form = document.getElementById(id);
   if (!form) return;
   form.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
     const el = e.target;
     if (!el || el.tagName !== 'INPUT') return;
+    e.preventDefault();
+    if (typeof form.requestSubmit === 'function') form.requestSubmit();
+    else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+  });
+  const submit = form.querySelector('button[type=submit]');
+  if (submit) submit.addEventListener('click', e => {
     e.preventDefault();
     if (typeof form.requestSubmit === 'function') form.requestSubmit();
     else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
